@@ -74,6 +74,19 @@ def metrics_file(cfg, label):
     return read_json(path) if path.exists() else None
 
 
+def warm_and_burning(full):
+    """Warm scores, and "burning" = Active and Smoldering merged into one class (rows = true, columns = predicted).
+    Empty for a scores file without a confusion matrix."""
+    if "confusion_matrix" not in full:
+        return {}
+    cm, warm = full["confusion_matrix"], full["per_class"]["warm"]
+    hit = sum(cm[i][j] for i in (0, 1) for j in (0, 1))
+    true, predicted = sum(map(sum, cm[:2])), sum(row[0] + row[1] for row in cm)
+    return {"warm_recall": warm["recall"], "warm_precision": warm["precision"], "warm_IoU": warm["IoU"],
+            "burning_recall": hit / true if true else None, "burning_precision": hit / predicted if predicted else None,
+            "burning_IoU": hit / (true + predicted - hit) if true + predicted - hit else None}
+
+
 def summary(metrics):
     """The numbers every comparison table shows, from one evaluation metrics.json."""
     if metrics is None:
@@ -88,6 +101,7 @@ def summary(metrics):
     vis = metrics.get("visibility_estimation") or {}
     return {"active_recall": active["recall"], "active_precision": active["precision"], "active_F1": active["F1"],
             "active_IoU": active["IoU"], "smoldering_recall": smoldering["recall"], "smoldering_IoU": smoldering["IoU"],
+            **warm_and_burning(full),
             "mIoU": full["mIoU"], "macro_Dice": full["macro_Dice"],
             "active_frame_recall": frames["TP"] / fire_frames if fire_frames else None,
             "active_frame_precision": frames["TP"] / raised if raised else None,

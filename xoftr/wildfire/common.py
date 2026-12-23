@@ -145,6 +145,12 @@ def normalize_config(cfg):
             raise ValueError(f"training.{key} must be in [0, 1]")
     if "ema_decay" in cfg["training"] and not 0 < cfg["training"]["ema_decay"] < 1:
         raise ValueError("training.ema_decay must be in (0, 1)")
+    # Optional A5 (Warm diversity) keys, validated only when set, for the same reason:
+    #   data.warm_crop_probability  share of crops centred on Warm pixels, balanced over clips (absent = 0)
+    #   training.appearance_aug     probability of a random photometric change of the RGB crop (absent = 0)
+    for section, key in (("data", "warm_crop_probability"), ("training", "appearance_aug")):
+        if key in cfg[section] and not 0 <= cfg[section][key] <= 1:
+            raise ValueError(f"{section}.{key} must be in [0, 1]")
     # Optional Phase 2 key, validated only when set: training.thermal_gain_aug = probability of a random
     # gain/offset on the thermal input (absent = off).
     if "thermal_gain_aug" in cfg["training"] and not 0 <= cfg["training"]["thermal_gain_aug"] <= 1:

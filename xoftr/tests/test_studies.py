@@ -955,3 +955,58 @@ def test_rgb_dropout_hides_rgb_and_dropped_thermal_keeps_view_labels(tmp_path, s
     cfg["training"]["dropout_keeps_view_labels"] = True
     kept = dataset.TrainingDataset(records, cfg)[0]
     assert (kept["valid"] == 0).all() and (kept["target"] != 255).float().mean() > 0.8
+
+
+# ----------------------------------------------------------------------------- A5: Warm diversity
+def test_a5_keys_are_validated_but_leave_existing_run_names_alone(scfg):
+    old = studies.configure(scfg, studies.VANILLA, "graminoid", 1)
+    assert "warm_crop_probability" not in old["data"] and "appearance_aug" not in old["training"]
+    for overrides in ({"data.warm_crop_probability": 1.5}, {"training.appearance_aug": -1}):
+        with pytest.raises(ValueError):
+            studies.configure(scfg, {**studies.VANILLA, **overrides}, "graminoid", 1)
+    new = studies.configure(scfg, {**studies.VANILLA, "data.warm_crop_probability": 0.35}, "graminoid", 1)
+    assert new["run_name"] != old["run_name"]
+
+
+def test_warm_crops_contain_warm_and_are_balanced_over_clips(tmp_path, scfg):
+    import numpy as np
+    from wildfire import dataset
+    size, records = scfg["data"]["crop_size"], []
+    side = size * 4
+    for clip, frames, warm in (("many", 16, True), ("few", 1, True), ("none", 8, False)):
+        for i in range(frames):
+            label = np.full((side, side), 3, np.uint8)
+            if warm:
+                label[-side // 6:, -side // 6:] = dataset.WARM
+            path = tmp_path / f"{clip}{i}.npz"
+            np.savez(path, rgb=np.full((side, side, 3), 90, np.uint8), ir=np.zeros((side, side, 3), np.uint8),
+                     valid=np.ones((side, side), np.uint8), label=label, reliability=np.float32(1))
+            records.append({"id": path.stem, "clip": clip, "split": "train", "cache": str(path)})
+    cfg = copy.deepcopy(scfg)
+    cfg["data"].update(warm_crop_probability=1.0, fire_crop_probability=0.0)
+    data = dataset.TrainingDataset(records, cfg)
+    assert data.warm_clips == ["few", "many"] and data.warm_weights == [1.0, 4.0]      # sqrt weights, no Warm-free clip
+    random.seed(0)
+    assert all((data[i % len(records)]["target"] == dataset.WARM).any() for i in range(30))
+    cfg["data"]["warm_crop_probability"] = 0.0
+    assert dataset.TrainingDataset(records, cfg).warm == {}
+
+
+def test_appearance_change_varies_the_picture_but_keeps_its_structure():
+    import numpy as np
+    from wildfire.dataset import vary_appearance
+    ramp = np.repeat(np.linspace(60, 180, 64).astype(np.uint8)[None, :, None], 64, 0).repeat(3, 2)
+    random.seed(1)
+    a, b = vary_appearance(ramp), vary_appearance(ramp)
+    assert a.dtype == np.uint8 and a.shape == ramp.shape and not np.array_equal(a, b)
+    assert (np.diff(a.astype(int).mean(2), axis=1) >= 0).all()                     # brighter stays brighter
+
+
+def test_warm_and_burning_scores():
+    from wildfire.metrics import summarize
+    import numpy as np
+    cm = np.diag([10, 10, 5, 50, 5]).astype(np.int64)
+    cm[0, 1], cm[1, 3], cm[2, 3] = 5, 5, 5          # Active called Smoldering still counts as burning
+    out = studies.warm_and_burning(summarize(cm))
+    assert out["warm_recall"] == 0.5 and out["burning_recall"] == pytest.approx(25 / 30)
+    assert out["burning_IoU"] == pytest.approx(25 / 30)

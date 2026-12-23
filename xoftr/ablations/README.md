@@ -20,6 +20,7 @@ See [`A1_baseline/README.md`](A1_baseline/README.md#how-the-runs-are-scored-and-
 | A3 | [`A3_recall_recipe/`](A3_recall_recipe/README.md): class-weighted CE + focal-Tversky on Active, scale 0.4–1.4, 30 epochs, EMA | **done; helps** (validation recall +0.046 clean, +0.040 under smoke) |
 | Thermal check | `phase2_thermal_check.py`: thermal-only model on a relative-heat channel | **done; continue** (validation AP 0.198 against a stop rule of 0.12) |
 | A4 | [`A4_phase2_fusion/`](A4_phase2_fusion/README.md): heat thermal, modality dropout, thermal auxiliary loss, no thermal leak, smoke-aware gate, on the A3 recipe | **implemented and tested, not trained yet** |
+| A5 | [`A5_warm_diversity/`](A5_warm_diversity/README.md): balanced Warm crops, varied RGB appearance, varied heat, on the A1 models | **implemented and tested, full-length runs pending** |
 
 The plan behind A3 and A4 (causes of low recall, the literature, stop rules) is in [`RECALL_PLAN.md`](RECALL_PLAN.md).
 

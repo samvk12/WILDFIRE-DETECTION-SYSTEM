@@ -424,18 +424,66 @@ def thermal_representation(ir, mode):
     return np.stack([gray, clahe, grad], axis=2)
 
 
+WARM = 2                       # index of the Warm class (burned ground) in CLASSES
+WARM_MIN_SHARE = 0.02          # a frame joins the Warm pool when at least this share of its pixels is Warm
+
+
+def warm_pool(records):
+    """{clip: [records with enough Warm pixels]} of the training records, for data.warm_crop_probability."""
+    pool = {}
+    for record in records:
+        with np.load(record["cache"], allow_pickle=False) as z:
+            share = float((z["label"] == WARM).mean())
+        if share >= WARM_MIN_SHARE:
+            pool.setdefault(record["clip"], []).append(record)
+    return pool
+
+
+def vary_appearance(rgb):
+    """Random photometric change of an RGB crop (training only): colour temperature, brightness, contrast, saturation
+    and gamma. One burn site has one kind of ash, soil and light; this keeps the model from memorising them."""
+    x = rgb.astype(np.float32) / 255
+    x = x * np.float32([random.uniform(0.95, 1.05) for _ in range(3)]) * random.uniform(0.75, 1.2)
+    mean = float(x.mean())
+    x = (x - mean) * random.uniform(0.7, 1.3) + mean
+    grey = x.mean(2, keepdims=True)
+    x = grey + (x - grey) * random.uniform(0.6, 1.25)
+    x = np.clip(x, 0, 1) ** random.uniform(0.7, 1.4)
+    return np.uint8(np.round(x * 255))
+
+
 class TrainingDataset(Dataset):
     def __init__(self, records, cfg):
         self.records = [r for r in records if r["split"] == "train"]
         self.cfg = cfg
         if not self.records:
             raise ValueError("No training samples")
+        # data.warm_crop_probability (absent = off): this share of the crops is centred on burned ground (Warm) from a
+        # randomly drawn clip. Clips are weighted by sqrt(number of Warm frames): two of the Canopy clips hold about
+        # 64% of all Warm training pixels, so drawing frames uniformly would mostly repeat those two.
+        self.warm = warm_pool(self.records) if cfg["data"].get("warm_crop_probability", 0.0) > 0 else {}
+        self.warm_clips = sorted(self.warm)
+        self.warm_weights = [len(self.warm[c]) ** 0.5 for c in self.warm_clips]
 
     def __len__(self):
         return len(self.records) * self.cfg["data"]["patches_per_image"]
 
+    def crop_around(self, mask, y, x):
+        """Corner of a crop that contains one random pixel of `mask`; (y, x) unchanged when the mask is empty."""
+        size, (h, w) = self.cfg["data"]["crop_size"], mask.shape
+        ys, xs = np.where(mask)
+        if len(ys):
+            pos = random.randrange(len(ys))
+            y = int(np.clip(ys[pos] - random.randrange(size), 0, h - size))
+            x = int(np.clip(xs[pos] - random.randrange(size), 0, w - size))
+        return y, x
+
     def __getitem__(self, index):
         record = self.records[index % len(self.records)]
+        # Random numbers are drawn only when the option is on, so the random stream of every earlier run is unchanged.
+        warm_crop = bool(self.warm) and random.random() < self.cfg["data"]["warm_crop_probability"]
+        if warm_crop:
+            record = random.choice(self.warm[random.choices(self.warm_clips, self.warm_weights)[0]])
         d = load_cached(record)
         rgb, ir, valid, target = d["rgb"], d["ir"], d["valid"], d["label"]
         low, high = self.cfg["data"].get("scale_range", (1.0, 1.0))
@@ -457,11 +505,9 @@ class TrainingDataset(Dataset):
         h, w = target.shape
         y, x = random.randint(0, h - size), random.randint(0, w - size)
         if random.random() < self.cfg["data"]["fire_crop_probability"]:
-            ys, xs = np.where(target < 2)
-            if len(ys):
-                pos = random.randrange(len(ys))
-                y = int(np.clip(ys[pos] - random.randrange(size), 0, h - size))
-                x = int(np.clip(xs[pos] - random.randrange(size), 0, w - size))
+            y, x = self.crop_around(target < 2, y, x)
+        if warm_crop:
+            y, x = self.crop_around(target == WARM, y, x)
         arrays = [a[y:y+size, x:x+size].copy() for a in (rgb, ir, valid, target)]
         if self.cfg["data"].get("flip", True):
             if random.random() < 0.5:
@@ -477,6 +523,8 @@ class TrainingDataset(Dataset):
             supervise &= target != 4
         if train_cfg.get("visibility_ignore_dark", 0.6) is not None:
             supervise &= dark_channel(rgb) <= train_cfg.get("visibility_ignore_dark", 0.6)
+        if train_cfg.get("appearance_aug", 0.0) > 0 and random.random() < train_cfg["appearance_aug"]:
+            rgb = vary_appearance(rgb)
         if random.random() < train_cfg["rgb_corruption_probability"]:
             rgb = corrupt_rgb(rgb, random.choice(["fog", "dark", "blur"]), random.uniform(0.1, 0.5))
         opacity = np.zeros(target.shape, np.float32)
